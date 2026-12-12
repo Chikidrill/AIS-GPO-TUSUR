@@ -4,6 +4,7 @@ using AisGpo.Api.Domain;
 using AisGpo.Api.Services.Documents;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using AisGpo.Api.Contracts.Documents;
 
 namespace AisGpo.Api.Controllers;
 
@@ -109,4 +110,62 @@ public sealed class ApplicationDocumentsController(
             DocxContentType,
             $"Заявление_об_исключении_{id}.docx");
     }
+
+    /// <summary>
+    /// Формирует заявление о переводе студента
+    /// из текущего проекта в другой проект.
+    /// </summary>
+    /// <param name="request">
+    /// Идентификатор целевого проекта
+    /// и причина перевода.
+    /// </param>
+    /// <param name="ct">
+    /// Токен отмены асинхронной операции.
+    /// </param>
+    /// <returns>
+    /// Заполненное заявление в формате DOCX.
+    /// </returns>
+    /// <remarks>
+    /// Формирование документа не создаёт заявку
+    /// на перевод и не изменяет состав участников
+    /// проектных групп.
+    /// </remarks>
+    [HttpPost("me/project/transfer-document")]
+    [ProducesResponseType(
+        typeof(FileContentResult),
+        StatusCodes.Status200OK,
+        DocxContentType)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ResponseCache(
+        NoStore = true,
+        Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> DownloadTransfer(
+        [FromBody] GenerateTransferDocumentRequest request,
+        CancellationToken ct)
+    {
+        if (request.TargetProjectId <= 0)
+        {
+            throw new ApiException(
+                StatusCodes.Status400BadRequest,
+                "INVALID_TARGET_PROJECT_ID",
+                "Target project ID must be greater than zero.");
+        }
+
+        var document =
+            await service.GenerateTransferAsync(
+                User.GetUserId(),
+                request.TargetProjectId,
+                request.Reason,
+                ct);
+
+        return File(
+            document,
+            DocxContentType,
+            "Заявление_о_переводе.docx");
+    }
+
 }

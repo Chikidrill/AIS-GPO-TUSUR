@@ -97,6 +97,171 @@ public sealed class ApplicationDocumentService(
     }
 
     /// <summary>
+    /// ‘ормирует за€вление о переводе студента
+    /// из текущей проектной группы в другую.
+    ///
+    /// ‘ормирование документа не измен€ет
+    /// состав участников проектов.
+    /// </summary>
+    public async Task<byte[]> GenerateTransferAsync(
+        long studentId,
+        long targetProjectId,
+        string? reason,
+        CancellationToken ct)
+    {
+        var normalizedReason = NormalizeText(reason);
+
+        if (normalizedReason is null)
+        {
+            throw new ApiException(
+                StatusCodes.Status400BadRequest,
+                "TRANSFER_REASON_REQUIRED",
+                "Transfer reason is required.");
+        }
+
+        if (normalizedReason.Length > 300)
+        {
+            throw new ApiException(
+                StatusCodes.Status400BadRequest,
+                "TRANSFER_REASON_TOO_LONG",
+                "Transfer reason must not exceed 300 characters.");
+        }
+
+        // ѕолучаем данные текущего студента.
+        var student = await db.Users
+            .AsNoTracking()
+            .SingleOrDefaultAsync(
+                x => x.Id == studentId &&
+                     x.Role == UserRole.STUDENT,
+                ct)
+            ?? throw new ApiException(
+                StatusCodes.Status404NotFound,
+                "STUDENT_NOT_FOUND",
+                "Student not found.");
+
+        // ќпредел€ем текущий проект студента
+        // по активному участию в проектной группе.
+        var sourceProjectId =
+            await db.ProjectMemberships
+                .AsNoTracking()
+                .Where(x =>
+                    x.StudentId == studentId &&
+                    x.Status == MembershipStatus.ACTIVE)
+                .Select(x => (long?)x.ProjectId)
+                .SingleOrDefaultAsync(ct);
+
+        if (sourceProjectId is null)
+        {
+            throw new ApiException(
+                StatusCodes.Status409Conflict,
+                "ACTIVE_MEMBERSHIP_REQUIRED",
+                "Student must be an active project participant.");
+        }
+
+        // ѕеревод в собственный проект
+        // не имеет смысла.
+        if (sourceProjectId.Value == targetProjectId)
+        {
+            throw new ApiException(
+                StatusCodes.Status400BadRequest,
+                "SAME_TRANSFER_PROJECT",
+                "Source and target projects must be different.");
+        }
+
+        var sourceProject = await db.Projects
+            .AsNoTracking()
+            .Include(x => x.Supervisor)
+            .SingleOrDefaultAsync(
+                x => x.Id == sourceProjectId.Value,
+                ct)
+            ?? throw new ApiException(
+                StatusCodes.Status404NotFound,
+                "SOURCE_PROJECT_NOT_FOUND",
+                "Source project not found.");
+
+        // ÷елевой проект должен быть доступен
+        // студенту в каталоге проектов.
+        var targetProject = await db.Projects
+            .AsNoTracking()
+            .Include(x => x.Supervisor)
+            .SingleOrDefaultAsync(
+                x => x.Id == targetProjectId &&
+                     (x.Status == ProjectStatus.OPEN ||
+                      x.Status == ProjectStatus.IN_PROGRESS),
+                ct)
+            ?? throw new ApiException(
+                StatusCodes.Status404NotFound,
+                "TARGET_PROJECT_NOT_FOUND",
+                "Target project is not available.");
+
+        var groupNumber = await db.StudentProfiles
+            .AsNoTracking()
+            .Where(x => x.UserId == studentId)
+            .Select(x => x.GroupNumber)
+            .SingleOrDefaultAsync(ct);
+
+        // ѕодготавливаем значени€ полей
+        // шаблона за€влени€ о переводе.
+        var values = new Dictionary<string, string?>
+        {
+            ["SourceDepartment"] =
+                NormalizeText(sourceProject.Department),
+
+            ["TargetDepartment"] =
+                NormalizeText(targetProject.Department),
+
+            ["GroupNumber"] =
+                NormalizeText(groupNumber),
+
+            ["SourceSupervisorFullName"] =
+                NormalizeText(
+                    sourceProject.Supervisor?.FullName),
+
+            ["TargetSupervisorFullName"] =
+                NormalizeText(
+                    targetProject.Supervisor?.FullName)
+        };
+
+        FillLines(
+            values,
+            "StudentFullName",
+            student.FullName,
+            2,
+            35);
+
+        FillLines(
+            values,
+            "SourceProject",
+            $"{sourceProject.Code} {sourceProject.Name}",
+            2,
+            30);
+
+        FillLines(
+            values,
+            "TargetProject",
+            $"{targetProject.Code} {targetProject.Name}",
+            2,
+            45);
+
+        FillLines(
+            values,
+            "Reason",
+            normalizedReason,
+            2,
+            45);
+
+        var templatePath = Path.Combine(
+            TemplatesDirectory,
+            "Transfer.docx");
+
+        ct.ThrowIfCancellationRequested();
+
+        return templateService.Generate(
+            templatePath,
+            values);
+    }
+
+    /// <summary>
     /// ѕолучает дополнительные сведени€ о студенте,
     /// подготавливает значени€ полей и формирует документ.
     /// </summary>

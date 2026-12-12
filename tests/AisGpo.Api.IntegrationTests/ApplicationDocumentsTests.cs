@@ -7,6 +7,7 @@ using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Wordprocessing;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
+using Microsoft.EntityFrameworkCore;
 
 namespace AisGpo.Api.IntegrationTests;
 
@@ -140,6 +141,128 @@ public sealed class ApplicationDocumentsTests(
             Assert.Contains(
                 "Прошу зачислить",
                 staticText);
+        }
+    }
+
+    /// <summary>
+    /// Проверяет сохранение длинных значений
+    /// при формировании заявления.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Download_LongValues_PreservesText(
+        bool exclusion)
+    {
+        var data = await CreateTestDataAsync(exclusion);
+
+        const string fullName =
+            "Александров-Константинопольский Александр Александрович";
+
+        const string projectName =
+            "Разработка автоматизированной информационной системы " +
+            "управления групповой проектной деятельностью студентов " +
+            "с интеграцией сервисов образовательной организации " +
+            "и инструментов анализа результатов обучения";
+
+        await using (var scope =
+            factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider
+                .GetRequiredService<AppDbContext>();
+
+            var student = await db.Users
+                .SingleAsync(x => x.Id == data.StudentId);
+
+            student.LastName =
+                "Александров-Константинопольский";
+
+            student.FirstName = "Александр";
+            student.MiddleName = "Александрович";
+
+            var project = await db.Projects
+                .SingleAsync(x => x.Code == data.ProjectCode);
+
+            project.Name = projectName;
+
+            await db.SaveChangesAsync();
+        }
+
+        using var client =
+            factory.CreateAuthenticatedClient(
+                data.StudentId,
+                UserRole.STUDENT);
+
+        using var response = await client.GetAsync(
+            GetEndpoint(exclusion, data.RequestId));
+
+        Assert.Equal(
+            HttpStatusCode.OK,
+            response.StatusCode);
+
+        var content =
+            await response.Content.ReadAsByteArrayAsync();
+
+        using var stream = new MemoryStream(content);
+
+        using var document =
+            WordprocessingDocument.Open(stream, false);
+
+        var body = document.MainDocumentPart!
+            .Document!
+            .Body!;
+
+        Assert.Equal(
+            fullName,
+            ReadLines("StudentFullName", 2));
+
+        Assert.Equal(
+            projectName,
+            ReadLines("ProjectName", 3));
+
+        var previewDirectory =
+            Environment.GetEnvironmentVariable(
+                "AIS_GPO_DOCX_PREVIEW_DIR");
+
+        if (!string.IsNullOrWhiteSpace(previewDirectory))
+        {
+            Directory.CreateDirectory(previewDirectory);
+
+            var fileName = exclusion
+                ? "Long_Exclusion.docx"
+                : "Long_Participation.docx";
+
+            File.WriteAllBytes(
+                Path.Combine(previewDirectory, fileName),
+                content);
+        }
+
+        string ReadLines(string prefix, int count)
+        {
+            var lines = new List<string>();
+
+            for (var i = 1; i <= count; i++)
+            {
+                var tag = $"{prefix}.{i}";
+
+                var control = Assert.Single(
+                    body.Descendants<SdtRun>(),
+                    x => x.SdtProperties?
+                        .GetFirstChild<Tag>()?
+                        .Val?
+                        .Value == tag);
+
+                var value = string.Concat(
+                    control.Descendants<Text>()
+                        .Select(x => x.Text));
+
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    lines.Add(value);
+                }
+            }
+
+            return string.Join(" ", lines);
         }
     }
 
