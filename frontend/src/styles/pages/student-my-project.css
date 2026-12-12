@@ -388,3 +388,31 @@
   opacity: 0.6;
   cursor: not-allowed;
 }
+
+
+.student-project-transfer-select {
+  width: 100%;
+  min-height: 40px;
+  padding: 10px 12px;
+
+  box-sizing: border-box;
+
+  border: 1px solid var(--color-border-light);
+  border-radius: 6px;
+
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.student-project-transfer-select:focus {
+  outline: none;
+  border-color: var(--color-primary);
+}
+
+.student-project-transfer-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

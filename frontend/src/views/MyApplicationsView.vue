@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-
+import { isAxiosError } from 'axios'
 import { http } from '../api/http'
 import AppLayout from '../components/AppLayout.vue'
-
+import { downloadParticipationDocument, getDocumentError } from '../api/applicationDocuments.ts'
 
 type UserRole = 'ADMIN' | 'TEACHER' | 'STUDENT'
 
@@ -41,6 +41,10 @@ interface ProjectResponse {
   department: string
 }
 
+interface MyProjectResponse {
+  id: number
+  name: string
+}
 
 const router = useRouter()
 const search = ref('')
@@ -51,6 +55,63 @@ const applications = ref<ApplicationResponse[]>([])
 const loading = ref(true)
 const error = ref('')
 const selectedFaculty = ref('')
+const activeProjectId = ref<number | null | undefined>(undefined)
+const documentError = ref('')
+const downloadingDocumentId = ref<number | null>(null)
+
+
+const latestApplicationIds = computed(() => {
+  const latestByProject = new Map<number, number>()
+
+  const sortedApplications = [...applications.value].sort(
+    (a, b) =>
+      new Date(b.createdAt).getTime() -
+      new Date(a.createdAt).getTime() ||
+      b.id - a.id,
+  )
+
+  for (const application of sortedApplications) {
+    if (!latestByProject.has(application.projectId)) {
+      latestByProject.set(
+        application.projectId,
+        application.id,
+      )
+    }
+  }
+
+  return latestByProject
+})
+
+
+function canDownloadApplication(
+  application: ApplicationResponse,
+) {
+  if (activeProjectId.value === undefined) {
+    return false
+  }
+
+  const isLatest =
+    latestApplicationIds.value.get(application.projectId) ===
+    application.id
+
+  if (!isLatest) {
+    return false
+  }
+
+  switch (application.status) {
+    case 'CREATED':
+    case 'UNDER_REVIEW':
+      return activeProjectId.value === null
+
+    case 'APPROVED':
+      return activeProjectId.value === application.projectId
+
+    default:
+      return false
+  }
+}
+
+
 
 const filteredApplications = computed(() => {
   const query = search.value.trim().toLowerCase()
@@ -102,6 +163,28 @@ const faculties = computed(() => {
   ]
 })
 
+
+async function loadActiveProject() {
+  activeProjectId.value = undefined
+
+  try {
+    const { data } = await http.get<MyProjectResponse>(
+      '/me/project',
+    )
+
+    activeProjectId.value = data.id
+  } catch (err) {
+    if (
+      isAxiosError(err) &&
+      err.response?.status === 404 &&
+      err.response.data?.code === 'ACTIVE_PROJECT_NOT_FOUND'
+    ) {
+      activeProjectId.value = null
+    }
+  }
+}
+
+
 async function loadPage() {
   loading.value = true
   error.value = ''
@@ -115,6 +198,7 @@ async function loadPage() {
       http.get<CurrentUser>('/me'),
       http.get<ApplicationResponse[]>('/me/applications'),
       http.get<ProjectResponse[]>('/projects'),
+      loadActiveProject(),
     ])
 
     currentUser.value = userResponse.data
@@ -168,6 +252,25 @@ async function cancelApplication(application: ApplicationResponse) {
   }
 }
 
+
+async function downloadApplicationDocument(
+  application: ApplicationResponse,
+) {
+  if (downloadingDocumentId.value !== null) return
+
+  downloadingDocumentId.value = application.id
+  documentError.value = ''
+
+  try {
+    await downloadParticipationDocument(application.id)
+  } catch (err) {
+    documentError.value = await getDocumentError(err)
+  } finally {
+    downloadingDocumentId.value = null
+  }
+}
+
+
 async function logout() {
   localStorage.removeItem('accessToken')
   localStorage.removeItem('role')
@@ -191,7 +294,14 @@ onMounted(loadPage)
             Проекты, на которые вы подали заявку, и текущий статус рассмотрения.
         </p>
         </header>
-
+        <p
+          v-if="!loading && activeProjectId === undefined"
+          class="applications-document-error"
+          role="alert"
+        >
+          Не удалось определить текущее участие в проекте.
+          Скачивание заявлений временно недоступно.
+        </p>
        <div class="applications-filters">
             <input
                 v-model="search"
@@ -344,12 +454,27 @@ onMounted(loadPage)
                             class="applications-table__action"
                             :to="`/projects/${application.projectId}`"
                         >
-                            {{ application.status === 'APPROVED'
-                            ? 'Перейти к проекту'
-                            : 'Открыть'
-                            }}
+                          {{
+                            application.status === 'APPROVED' &&
+                            activeProjectId === application.projectId &&
+                            latestApplicationIds.get(application.projectId) === application.id
+                              ? 'Перейти к проекту'
+                              : 'Открыть'
+                          }}
                         </RouterLink>
-
+                        <button
+                          v-if="canDownloadApplication(application)"
+                          class="applications-table__action"
+                          type="button"
+                          :disabled="downloadingDocumentId !== null"
+                          @click="downloadApplicationDocument(application)"
+                        >
+                          {{
+                            downloadingDocumentId === application.id
+                              ? 'Формирование...'
+                              : 'Скачать заявление'
+                          }}
+                        </button>
                         <button
                             v-if="
                             application.status === 'CREATED' ||
@@ -365,6 +490,13 @@ onMounted(loadPage)
                 </div>
             </div>
         </div>
+        <p
+          v-if="documentError"
+          class="applications-document-error"
+          role="alert"
+        >
+          {{ documentError }}
+        </p>
     </main>
   </AppLayout>
 </template>

@@ -6,6 +6,8 @@ import { useRouter } from 'vue-router'
 import { http } from '../api/http'
 import AppLayout from '../components/AppLayout.vue'
 
+import { downloadExclusionDocument, downloadTransferDocument, getDocumentError } from '../api/applicationDocuments.ts'
+
 type UserRole = 'ADMIN' | 'TEACHER' | 'STUDENT'
 type WorkStatus = 'SUBMITTED' | 'NEEDS_REVISION' | 'ACCEPTED'
 
@@ -62,7 +64,12 @@ interface WorkDetails {
   revisions: WorkRevision[]
 }
 
-
+interface TransferProject {
+  id: number
+  code: string | null
+  name: string
+  status: 'OPEN' | 'IN_PROGRESS' | 'DRAFT' | 'COMPLETED' | 'ARCHIVED'
+}
 
 type LeaveRequestStatus =
   | 'CREATED'
@@ -108,6 +115,36 @@ const cancellingLeaveId = ref<number | null>(null)
 
 const showLeaveModal = ref(false)
 const leaveReason = ref('')
+
+const downloadingLeaveDocumentId = ref<number | null>(null)
+const documentError = ref('')
+
+
+const showTransferModal = ref(false)
+
+const transferProjects = ref<TransferProject[]>([])
+const targetProjectId = ref('')
+const transferReason = ref('')
+
+const transferLoading = ref(false)
+const transferBusy = ref(false)
+const transferError = ref('')
+
+const canGenerateTransfer = computed(() => {
+  return (
+    myProject.value !== null &&
+    transferProjects.value.some(
+      (project) =>
+        project.id === Number(targetProjectId.value) &&
+        project.id !== myProject.value?.id,
+    ) &&
+    transferReason.value.trim().length > 0 &&
+    transferReason.value.length <= 300 &&
+    !transferLoading.value &&
+    !transferBusy.value
+  )
+})
+
 
 const leaveStatusLabels: Record<LeaveRequestStatus, string> = {
   CREATED: 'Ожидает рассмотрения',
@@ -325,6 +362,84 @@ async function cancelLeaveRequest(
   }
 }
 
+async function downloadLeaveDocument(
+  request: ProjectLeaveRequest,
+) {
+  if (downloadingLeaveDocumentId.value !== null) return
+
+  downloadingLeaveDocumentId.value = request.id
+  documentError.value = ''
+
+  try {
+    await downloadExclusionDocument(request.id)
+  } catch (err) {
+    documentError.value = await getDocumentError(err)
+  } finally {
+    downloadingLeaveDocumentId.value = null
+  }
+}
+
+
+async function openTransferModal() {
+  if (
+    !myProject.value ||
+    transferBusy.value ||
+    transferLoading.value
+  ) {
+    return
+  }
+
+  showTransferModal.value = true
+
+  targetProjectId.value = ''
+  transferReason.value = ''
+  transferError.value = ''
+  transferProjects.value = []
+
+  transferLoading.value = true
+
+  try {
+    const { data } = await http.get<TransferProject[]>(
+      '/projects',
+    )
+
+    transferProjects.value = data.filter(
+      (project) =>
+        project.id !== myProject.value?.id &&
+        (
+          project.status === 'OPEN' ||
+          project.status === 'IN_PROGRESS'
+        ),
+    )
+  } catch {
+    transferError.value =
+      'Не удалось загрузить список проектов.'
+  } finally {
+    transferLoading.value = false
+  }
+}
+
+async function generateTransferDocument() {
+  if (!canGenerateTransfer.value) return
+
+  transferBusy.value = true
+  transferError.value = ''
+
+  try {
+    await downloadTransferDocument(
+      Number(targetProjectId.value),
+      transferReason.value.trim(),
+    )
+
+    showTransferModal.value = false
+    targetProjectId.value = ''
+    transferReason.value = ''
+  } catch (err) {
+    transferError.value = await getDocumentError(err)
+  } finally {
+    transferBusy.value = false
+  }
+}
 
 async function logout() {
   localStorage.removeItem('accessToken')
@@ -452,7 +567,13 @@ onMounted(loadPage)
             >
               Посмотреть участников
             </a>
-
+            <button
+              type="button"
+              class="student-project-button"
+              @click="openTransferModal"
+            >
+              Заявление о переводе
+            </button>
             <button
               v-if="!activeLeaveRequest"
               type="button"
@@ -609,6 +730,19 @@ onMounted(loadPage)
     </p>
 
     <button
+      class="student-project-button student-project-download-button"
+      type="button"
+      :disabled="downloadingLeaveDocumentId !== null"
+      @click="downloadLeaveDocument(request)"
+    >
+      {{
+        downloadingLeaveDocumentId === request.id
+          ? 'Формирование...'
+          : 'Скачать заявление'
+      }}
+    </button>
+
+    <button
       v-if="
         request.status === 'CREATED' ||
         request.status === 'UNDER_REVIEW'
@@ -626,7 +760,13 @@ onMounted(loadPage)
     </button>
   </div>
 </section>
-
+      <p
+        v-if="documentError"
+        class="student-project-state student-project-state--error"
+        role="alert"
+      >
+        {{ documentError }}
+      </p>
       <p
         v-if="leaveError && !showLeaveModal"
         class="student-project-state student-project-state--error"
@@ -704,6 +844,126 @@ onMounted(loadPage)
         </div>
       </div>
 
+      <div
+        v-if="showTransferModal && myProject"
+        class="student-project-modal-overlay"
+      >
+        <div
+          class="student-project-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="transfer-modal-title"
+        >
+          <h2 id="transfer-modal-title">
+            Заявление о переводе
+          </h2>
+
+          <p class="student-project-muted">
+            Текущий проект: {{ myProject.name }}
+          </p>
+
+          <p class="student-project-muted">
+            Выберите проект, в который хотите перевестись,
+            и укажите причину перевода.
+          </p>
+
+          <form @submit.prevent="generateTransferDocument">
+            <label for="transfer-project">
+              Новый проект
+            </label>
+
+            <select
+              id="transfer-project"
+              v-model="targetProjectId"
+              class="student-project-transfer-select"
+              required
+              :disabled="transferLoading || transferBusy"
+            >
+              <option value="" disabled>
+                {{
+                  transferLoading
+                    ? 'Загрузка проектов...'
+                    : 'Выберите проект'
+                }}
+              </option>
+
+              <option
+                v-for="project in transferProjects"
+                :key="project.id"
+                :value="String(project.id)"
+              >
+                {{ project.code ? `${project.code} — ` : '' }}
+                {{ project.name }}
+              </option>
+            </select>
+
+            <p
+              v-if="
+                !transferLoading &&
+                !transferError &&
+                transferProjects.length === 0
+              "
+              class="student-project-muted"
+            >
+              Нет доступных проектов для перевода.
+            </p>
+
+            <label for="transfer-reason">
+              Причина перевода
+            </label>
+
+            <textarea
+              id="transfer-reason"
+              v-model="transferReason"
+              rows="4"
+              maxlength="300"
+              required
+              :disabled="transferBusy"
+              placeholder="Укажите причину перевода..."
+            />
+
+            <p class="student-project-muted">
+              {{ transferReason.length }} / 300 символов
+            </p>
+
+            <p class="student-project-muted">
+              Формирование заявления не изменяет
+              ваше участие в текущем проекте.
+            </p>
+
+            <p
+              v-if="transferError"
+              class="student-project-state student-project-state--error"
+              role="alert"
+            >
+              {{ transferError }}
+            </p>
+
+            <div class="student-project-modal-actions">
+              <button
+                type="button"
+                class="student-project-button"
+                :disabled="transferBusy || transferLoading"
+                @click="showTransferModal = false"
+              >
+                Отмена
+              </button>
+
+              <button
+                type="submit"
+                class="student-project-button student-project-button--primary"
+                :disabled="!canGenerateTransfer"
+              >
+                {{
+                  transferBusy
+                    ? 'Формирование...'
+                    : 'Скачать заявление'
+                }}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
     </main>
   </AppLayout>
 </template>
