@@ -69,7 +69,7 @@ const canApply = computed(() => {
   return role === 'STUDENT'
     && project.value?.status === 'OPEN'
     && !activeApplication.value
-    && myProjectId.value !== project.value?.id
+    && myProjectId.value === null
 })
 
 async function loadProject() {

@@ -322,7 +322,7 @@ onMounted(async () => {
                   {{ faculty }} (ранее указанное)
                 </option>
 
-                <option v-for="(departments, code) in facultyDepartments" :key="code" :value="code">
+                <option v-for="code in Object.keys(facultyDepartments)" :key="code" :value="code">
                   {{  facultyLabels[code] }} ({{ code }})
                 </option>
               </select>
