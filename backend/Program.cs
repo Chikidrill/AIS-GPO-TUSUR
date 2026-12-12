@@ -5,6 +5,7 @@ using AisGpo.Api.Auth;
 using AisGpo.Api.Common;
 using AisGpo.Api.Data;
 using AisGpo.Api.Services;
+using AisGpo.Api.Services.Documents;
 using AisGpo.Api.Storage;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Http.Features;
@@ -281,6 +282,9 @@ builder.Services.AddScoped<WorkResubmissionService>();
 builder.Services.AddScoped<ProjectMembershipService>();
 
 builder.Services.AddScoped<ProjectLifecycleService>();
+
+builder.Services.AddSingleton<DocxTemplateService>();
+builder.Services.AddScoped<ApplicationDocumentService>();
 
 // Завершаем построение приложения.
 var app = builder.Build();
