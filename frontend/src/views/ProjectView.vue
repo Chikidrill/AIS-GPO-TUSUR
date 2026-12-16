@@ -346,7 +346,7 @@ onMounted(() => {
           {{ (project.totalPlaces ?? 0) - (project.occupiedPlaces ?? 0) }}
         </p>
         <p class="project-sidebar__application-hint">
-          Заявка будет отправлена руководителю проекта на рассмотрение.
+          Заявка будет отправлена ответственному за ГПО на вашей кафедре на рассмотрение.
         </p>
         <button
           v-if="canApply"
